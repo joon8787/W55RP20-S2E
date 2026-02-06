@@ -1,0 +1,265 @@
+#
+# 모듈화된 S2E 프로젝트 CMakeLists.txt 예제
+#
+# 이 파일은 기능별로 선택적 컴파일을 지원하는 빌드 시스템을 보여줍니다.
+#
+
+cmake_minimum_required(VERSION 3.12)
+
+# 프로젝트 설정
+project(W55RP20_S2E_Modular C CXX ASM)
+set(CMAKE_C_STANDARD 11)
+set(CMAKE_CXX_STANDARD 17)
+
+#############################################
+# 빌드 옵션 - 원하는 기능만 선택 가능
+#############################################
+
+option(FEATURE_TCP "Enable TCP/UDP support" ON)
+option(FEATURE_MQTT "Enable MQTT/MQTTS support" ON)
+option(FEATURE_MODBUS "Enable Modbus support" ON)
+option(FEATURE_SSL "Enable SSL/TLS support" OFF)
+option(FEATURE_WEB_CONFIG "Enable Web configuration" ON)
+option(FEATURE_AT_COMMAND "Enable AT command configuration" ON)
+option(FEATURE_SEGCP "Enable SEGCP configuration" ON)
+
+# 빌드 구성 출력
+message(STATUS "========================================")
+message(STATUS "S2E Build Configuration:")
+message(STATUS "  TCP/UDP:        ${FEATURE_TCP}")
+message(STATUS "  MQTT/MQTTS:     ${FEATURE_MQTT}")
+message(STATUS "  Modbus:         ${FEATURE_MODBUS}")
+message(STATUS "  SSL/TLS:        ${FEATURE_SSL}")
+message(STATUS "  Web Config:     ${FEATURE_WEB_CONFIG}")
+message(STATUS "  AT Command:     ${FEATURE_AT_COMMAND}")
+message(STATUS "  SEGCP:          ${FEATURE_SEGCP}")
+message(STATUS "========================================")
+
+#############################################
+# 공통 Core 라이브러리 (항상 필요)
+#############################################
+
+add_library(CORE_COMMON STATIC
+    core/interfaces/protocol_registry.c
+    core/interfaces/config_accessor.c
+)
+
+target_include_directories(CORE_COMMON PUBLIC
+    core/interfaces
+    core/common
+)
+
+#############################################
+# Configuration 모듈 (공통)
+#############################################
+
+add_library(CORE_CONFIG STATIC
+    core/configuration/src/ConfigData.c
+)
+
+target_include_directories(CORE_CONFIG PUBLIC
+    core/configuration/inc
+)
+
+target_link_libraries(CORE_CONFIG PUBLIC
+    CORE_COMMON
+)
+
+# Configuration 방식별 서브모듈
+if(FEATURE_WEB_CONFIG)
+    add_library(CONFIG_WEB STATIC
+        core/configuration/src/segcp.c
+    )
+    target_link_libraries(CORE_CONFIG PUBLIC CONFIG_WEB)
+    add_compile_definitions(FEATURE_WEB_CONFIG)
+endif()
+
+if(FEATURE_AT_COMMAND)
+    add_library(CONFIG_AT STATIC
+        core/configuration/src/segcp.c  # AT command도 segcp.c에 포함
+    )
+    target_link_libraries(CORE_CONFIG PUBLIC CONFIG_AT)
+    add_compile_definitions(FEATURE_AT_COMMAND)
+endif()
+
+if(FEATURE_SEGCP)
+    add_compile_definitions(FEATURE_SEGCP)
+endif()
+
+#############################################
+# Platform Handler (공통)
+#############################################
+
+add_library(CORE_PLATFORM STATIC
+    core/platform_handler/src/bufferHandler.c
+    core/platform_handler/src/deviceHandler.c
+    core/platform_handler/src/uartHandler.c
+    core/platform_handler/src/netHandler.c
+    # ... 기타 핸들러들
+)
+
+target_include_directories(CORE_PLATFORM PUBLIC
+    core/platform_handler/inc
+)
+
+target_link_libraries(CORE_PLATFORM PUBLIC
+    CORE_COMMON
+    CORE_CONFIG
+)
+
+#############################################
+# S2E Protocol 모듈 (선택적)
+#############################################
+
+# TCP/UDP 모듈
+if(FEATURE_TCP)
+    add_library(S2E_TCP STATIC
+        features/s2e_tcp/src/tcp_client.c
+        features/s2e_tcp/src/tcp_server.c
+        features/s2e_tcp/src/tcp_mixed.c
+        features/s2e_tcp/src/udp_handler.c
+    )
+
+    target_include_directories(S2E_TCP PUBLIC
+        features/s2e_tcp/inc
+    )
+
+    target_link_libraries(S2E_TCP PUBLIC
+        CORE_COMMON
+        CORE_CONFIG
+        CORE_PLATFORM
+    )
+
+    add_compile_definitions(FEATURE_TCP)
+    message(STATUS "  -> TCP/UDP module enabled")
+endif()
+
+# SSL/TLS 모듈
+if(FEATURE_SSL)
+    add_library(S2E_SSL STATIC
+        features/s2e_ssl/src/tcp_tls.c
+    )
+
+    target_include_directories(S2E_SSL PUBLIC
+        features/s2e_ssl/inc
+    )
+
+    target_link_libraries(S2E_SSL PUBLIC
+        CORE_COMMON
+        CORE_CONFIG
+        CORE_PLATFORM
+        mbedtls
+        mbedcrypto
+        mbedx509
+    )
+
+    add_compile_definitions(FEATURE_SSL)
+    add_compile_definitions(__USE_S2E_OVER_TLS__)
+    message(STATUS "  -> SSL/TLS module enabled")
+endif()
+
+# MQTT 모듈
+if(FEATURE_MQTT)
+    add_library(S2E_MQTT STATIC
+        features/s2e_mqtt/src/mqtt_client.c
+        features/s2e_mqtt/src/mqtt_yield.c
+    )
+
+    target_include_directories(S2E_MQTT PUBLIC
+        features/s2e_mqtt/inc
+    )
+
+    target_link_libraries(S2E_MQTT PUBLIC
+        CORE_COMMON
+        CORE_CONFIG
+        CORE_PLATFORM
+        AWS_SDK_FILES  # AWS IoT SDK
+    )
+
+    add_compile_definitions(FEATURE_MQTT)
+    message(STATUS "  -> MQTT module enabled")
+
+    # MQTTS는 MQTT + SSL 필요
+    if(FEATURE_SSL)
+        target_sources(S2E_MQTT PRIVATE
+            features/s2e_mqtt/src/mqtts_client.c
+        )
+        add_compile_definitions(FEATURE_MQTTS)
+        message(STATUS "  -> MQTTS module enabled")
+    endif()
+endif()
+
+# Modbus 모듈
+if(FEATURE_MODBUS)
+    add_library(S2E_MODBUS STATIC
+        features/s2e_modbus/src/mb.c
+        features/s2e_modbus/src/mbascii.c
+        features/s2e_modbus/src/mbcrc.c
+        features/s2e_modbus/src/mbrtu.c
+        features/s2e_modbus/src/mbtcp.c
+        features/s2e_modbus/src/mbtimer.c
+        features/s2e_modbus/src/mbserial.c
+    )
+
+    target_include_directories(S2E_MODBUS PUBLIC
+        features/s2e_modbus/inc
+    )
+
+    target_link_libraries(S2E_MODBUS PUBLIC
+        CORE_COMMON
+        CORE_CONFIG
+        CORE_PLATFORM
+    )
+
+    add_compile_definitions(FEATURE_MODBUS)
+    message(STATUS "  -> Modbus module enabled")
+endif()
+
+#############################################
+# Main Application
+#############################################
+
+add_executable(App_linker
+    main/App/App.c
+    # ... 기타 메인 소스들
+)
+
+target_link_libraries(App_linker PRIVATE
+    CORE_COMMON
+    CORE_CONFIG
+    CORE_PLATFORM
+)
+
+# 선택된 기능 모듈 링크
+if(FEATURE_TCP)
+    target_link_libraries(App_linker PRIVATE S2E_TCP)
+endif()
+
+if(FEATURE_SSL)
+    target_link_libraries(App_linker PRIVATE S2E_SSL)
+endif()
+
+if(FEATURE_MQTT)
+    target_link_libraries(App_linker PRIVATE S2E_MQTT)
+endif()
+
+if(FEATURE_MODBUS)
+    target_link_libraries(App_linker PRIVATE S2E_MODBUS)
+endif()
+
+#############################################
+# 빌드 타겟별 프리셋
+#############################################
+
+# 사용 예시:
+# cmake -B build_tcp_only -DFEATURE_TCP=ON -DFEATURE_MQTT=OFF -DFEATURE_MODBUS=OFF
+# cmake -B build_mqtt_only -DFEATURE_TCP=OFF -DFEATURE_MQTT=ON -DFEATURE_SSL=ON
+# cmake -B build_full  # 모든 기능 포함 (기본값)
+
+message(STATUS "========================================")
+message(STATUS "Build examples:")
+message(STATUS "  TCP only:   cmake -B build_tcp -DFEATURE_TCP=ON -DFEATURE_MQTT=OFF -DFEATURE_MODBUS=OFF")
+message(STATUS "  MQTT only:  cmake -B build_mqtt -DFEATURE_TCP=OFF -DFEATURE_MQTT=ON -DFEATURE_SSL=ON")
+message(STATUS "  Modbus only: cmake -B build_modbus -DFEATURE_TCP=OFF -DFEATURE_MQTT=OFF -DFEATURE_MODBUS=ON")
+message(STATUS "  Full build: cmake -B build_full")
+message(STATUS "========================================")
